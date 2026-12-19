@@ -1,6 +1,14 @@
 """Test Azure AI Foundry with Anthropic models via LLM plugin."""
 
+import os
+
 import llm
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("LLM_AZURE_RUN_INTEGRATION_TESTS"),
+    reason="requires LLM_AZURE_RUN_INTEGRATION_TESTS and configured Azure models",
+)
 
 
 def test_claude_chat():

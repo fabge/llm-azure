@@ -1,0 +1,34 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - python-version: "3.10"
+          dependencies: "llm==0.36 llm-anthropic==0.30"
+        - python-version: "3.14"
+          dependencies: "llm==0.36 llm-anthropic==0.30"
+        - python-version: "3.14"
+          dependencies: ""
+    steps:
+    - uses: actions/checkout@v5
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ matrix.python-version }}
+        cache: pip
+        cache-dependency-path: pyproject.toml
+    - name: Install dependencies
+      run: pip install -e ".[anthropic]" pytest ${{ matrix.dependencies }}
+    - name: Run tests
+      run: pytest -q

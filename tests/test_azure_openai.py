@@ -4,7 +4,15 @@ These tests require actual Azure credentials and model setup.
 Run with: python tests/test_azure_openai.py
 """
 
+import os
+
 import llm
+import pytest
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("LLM_AZURE_RUN_INTEGRATION_TESTS"),
+    reason="requires LLM_AZURE_RUN_INTEGRATION_TESTS and configured Azure models",
+)
 
 
 def test_openai_chat():

@@ -1,19 +1,51 @@
 """Azure AI Foundry Anthropic provider for LLM."""
 
-from llm_anthropic import ClaudeMessages
+from types import FunctionType
+
+from llm_anthropic import AsyncClaudeMessages, ClaudeMessages
 
 
-class AzureAnthropicChat(ClaudeMessages):
-    """Chat model for Anthropic models on Azure AI Foundry with Entra ID auth."""
+def _bind_client(upstream_fn, symbol: str, client):
+    """Bind upstream's inline Anthropic client constructor to our Azure client.
+
+    llm-anthropic builds its client inline (``Anthropic(...)`` / ``AsyncAnthropic(...)``)
+    and offers no seam to supply our own, so we execute upstream's code object with
+    that global bound to a factory returning our ``AnthropicFoundry`` client.
+    """
+    if symbol not in upstream_fn.__code__.co_names:
+        raise RuntimeError(
+            f"llm-anthropic no longer references {symbol} in {upstream_fn.__name__}()",
+        )
+
+    used = False
+
+    def factory(*args, **kwargs):
+        nonlocal used
+        used = True
+        return client
+
+    bound_globals = dict(upstream_fn.__globals__)
+    bound_globals[symbol] = factory
+    bound = FunctionType(
+        upstream_fn.__code__,
+        bound_globals,
+        upstream_fn.__name__,
+        upstream_fn.__defaults__,
+        upstream_fn.__closure__,
+    )
+    bound.__kwdefaults__ = upstream_fn.__kwdefaults__
+    return bound, lambda: used
+
+
+class AzureAnthropicShared:
+    """Shared functionality for Anthropic models on Azure AI Foundry."""
 
     model_type = "Azure Anthropic"
+    needs_key = None
+    key_env_var = None
 
     def __str__(self):
         return f"{self.model_type}: {self.model_id}"
-
-    # Override parent - we don't always need a key
-    needs_key = None
-    key_env_var = None
 
     def __init__(
         self,
@@ -22,7 +54,6 @@ class AzureAnthropicChat(ClaudeMessages):
         endpoint: str,
         api_key_name: str | None = None,
     ):
-        # Initialize parent with Azure endpoint
         super().__init__(
             model_id=model_id,
             claude_model_id=model_name,
@@ -34,66 +65,96 @@ class AzureAnthropicChat(ClaudeMessages):
         self.model_id = model_id
         self.endpoint = endpoint
         self.api_key_name = api_key_name
-
         if api_key_name:
             self.needs_key = api_key_name
             self.key_env_var = f"LLM_{api_key_name.upper()}_KEY"
 
-    def _get_azure_client(self, key=None):
+    def _get_azure_client(self, key=None, *, async_=False):
         """Get AnthropicFoundry client with API key or Entra ID auth."""
-        from anthropic import AnthropicFoundry
+        if async_:
+            from anthropic import AsyncAnthropicFoundry as ClientClass
+        else:
+            from anthropic import AnthropicFoundry as ClientClass
 
         if self.api_key_name and key:
-            return AnthropicFoundry(api_key=key, base_url=self.endpoint)
-        else:
-            from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+            return ClientClass(api_key=key, base_url=self.endpoint)
 
-            token_provider = get_bearer_token_provider(
-                DefaultAzureCredential(),
-                "https://cognitiveservices.azure.com/.default",
-            )
-            return AnthropicFoundry(
-                azure_ad_token_provider=token_provider,
-                base_url=self.endpoint,
-            )
+        from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+
+        token_provider = get_bearer_token_provider(
+            DefaultAzureCredential(),
+            "https://cognitiveservices.azure.com/.default",
+        )
+        return ClientClass(
+            azure_ad_token_provider=token_provider,
+            base_url=self.endpoint,
+        )
+
+
+class AzureAnthropicChat(AzureAnthropicShared, ClaudeMessages):
+    """Sync chat model for Anthropic models on Azure AI Foundry."""
 
     def execute(self, prompt, stream, response, conversation, key=None):
-        """Execute using Azure client instead of standard Anthropic client."""
-        # Get our Azure client instead of the parent's Anthropic client
         client = self._get_azure_client(
             self.get_key(key) if self.api_key_name else None,
         )
+        fn, was_used = _bind_client(ClaudeMessages.execute, "Anthropic", client)
+        yield from fn(self, prompt, stream, response, conversation, key)
+        if not was_used():
+            raise RuntimeError("llm-anthropic no longer builds its client in execute()")
 
-        # Reuse parent's message/kwargs building
-        kwargs = self.build_kwargs(prompt, conversation)
-        prefill_text = self.prefill_text(prompt)
-
-        # Handle beta features
-        messages_client = client.beta.messages if "betas" in kwargs else client.messages
-
-        if stream:
-            with messages_client.stream(**kwargs) as stream_response:
-                if prefill_text:
-                    yield prefill_text
-                for chunk in stream_response:
-                    if hasattr(chunk, "delta"):
-                        delta = chunk.delta
-                        if hasattr(delta, "text"):
-                            yield delta.text
-                        elif hasattr(delta, "partial_json") and prompt.schema:
-                            yield delta.partial_json
-                # Record usage
-                last_message = self._model_dump_suppress_warnings(
-                    stream_response.get_final_message(),
-                )
-                response.response_json = last_message
-                if self.add_tool_usage(response, last_message):
-                    yield " "
-        else:
-            completion = messages_client.create(**kwargs)
-            text = "".join(
-                [item.text for item in completion.content if hasattr(item, "text")],
+    def count_tokens(self, prompt=None, *, conversation=None, key=None, **kwargs):
+        client = self._get_azure_client(
+            self.get_key(key) if self.api_key_name else None,
+        )
+        fn, was_used = _bind_client(ClaudeMessages.count_tokens, "Anthropic", client)
+        result = fn(self, prompt=prompt, conversation=conversation, key=key, **kwargs)
+        if not was_used():
+            raise RuntimeError(
+                "llm-anthropic no longer builds its client in count_tokens()",
             )
-            yield prefill_text + text
-            response.response_json = completion.model_dump()
-            self.add_tool_usage(response, response.response_json)
+        return result
+
+
+class AsyncAzureAnthropicChat(AzureAnthropicShared, AsyncClaudeMessages):
+    """Async chat model for Anthropic models on Azure AI Foundry."""
+
+    async def execute(self, prompt, stream, response, conversation, key=None):
+        client = self._get_azure_client(
+            self.get_key(key) if self.api_key_name else None,
+            async_=True,
+        )
+        fn, was_used = _bind_client(
+            AsyncClaudeMessages.execute,
+            "AsyncAnthropic",
+            client,
+        )
+        async for chunk in fn(self, prompt, stream, response, conversation, key):
+            yield chunk
+        if not was_used():
+            raise RuntimeError(
+                "llm-anthropic no longer builds its client in async execute()",
+            )
+
+    async def count_tokens(self, prompt=None, *, conversation=None, key=None, **kwargs):
+        client = self._get_azure_client(
+            self.get_key(key) if self.api_key_name else None,
+            async_=True,
+        )
+        fn, was_used = _bind_client(
+            AsyncClaudeMessages.count_tokens,
+            "AsyncAnthropic",
+            client,
+        )
+        result = await fn(
+            self,
+            prompt=prompt,
+            conversation=conversation,
+            key=key,
+            **kwargs,
+        )
+        if not was_used():
+            raise RuntimeError(
+                "llm-anthropic no longer builds its client in async count_tokens()",
+            )
+        return result

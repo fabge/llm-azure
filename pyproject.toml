@@ -1,6 +1,6 @@
 [project]
 name = "llm-azure"
-version = "2.1"
+version = "2.2"
 description = "Azure AI Foundry plugin for LLM - access OpenAI, Claude, Llama, Mistral and more via Azure"
 readme = "README.md"
 authors = [{name = "Fabian Geiger"}]
@@ -8,12 +8,12 @@ license = "Apache-2.0"
 requires-python = ">=3.10"
 classifiers = []
 dependencies = [
-    "llm>=0.22",
+    "llm>=0.36",
     "azure-identity",
 ]
 
 [project.optional-dependencies]
-anthropic = ["llm-anthropic"]
+anthropic = ["llm-anthropic>=0.30"]
 
 [project.urls]
 Homepage = "https://github.com/fabge/llm-azure"
@@ -25,7 +25,10 @@ CI = "https://github.com/fabge/llm-azure/actions"
 azure = "llm_azure"
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "llm-anthropic>=0.30",
+    "pytest",
+]
 
 [tool.uv]
 package = true

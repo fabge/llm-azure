@@ -24,33 +24,29 @@ def _load_config():
 
 @hookimpl
 def register_models(register):
-    models = _load_config()
-
-    for model in models:
+    for model in _load_config():
         provider = model.get("provider")
-        aliases = model.pop("aliases", [])
+        aliases = model.get("aliases", [])
+        kwargs = {
+            "model_id": model["model_id"],
+            "model_name": model["model_name"],
+            "endpoint": model["endpoint"],
+            "api_key_name": model.get("api_key_name"),
+        }
 
         if provider == "anthropic":
-            from llm_azure.anthropic import AzureAnthropicChat
+            from llm_azure.anthropic import AsyncAzureAnthropicChat, AzureAnthropicChat
 
             register(
-                AzureAnthropicChat(
-                    model_id=model["model_id"],
-                    model_name=model["model_name"],
-                    endpoint=model["endpoint"],
-                    api_key_name=model.get("api_key_name"),
-                ),
+                AzureAnthropicChat(**kwargs),
+                AsyncAzureAnthropicChat(**kwargs),
                 aliases=aliases,
             )
         elif provider == "openai":
-            from llm_azure.openai import AzureOpenAIChat
+            from llm_azure.openai import AsyncAzureOpenAIChat, AzureOpenAIChat
 
             register(
-                AzureOpenAIChat(
-                    model_id=model["model_id"],
-                    model_name=model["model_name"],
-                    endpoint=model["endpoint"],
-                    api_key_name=model.get("api_key_name"),
-                ),
+                AzureOpenAIChat(**kwargs),
+                AsyncAzureOpenAIChat(**kwargs),
                 aliases=aliases,
             )
